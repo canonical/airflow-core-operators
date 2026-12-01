@@ -31,6 +31,8 @@ def juju(request: pytest.FixtureRequest):
             os.environ["JUJU_MODEL"],
             config={"update-status-hook-interval": "10s"},
         )
+        if ssh_key := os.environ.get("JUJU_TEST_SSH_PUBLIC_KEY"):
+            juju.add_ssh_key(ssh_key)
         yield juju
 
         if request.session.testsfailed:
@@ -41,6 +43,8 @@ def juju(request: pytest.FixtureRequest):
 
     with jubilant.temp_model(config={"update-status-hook-interval": "10s"}) as juju:
         juju.wait_timeout = 20 * 60
+        if ssh_key := os.environ.get("JUJU_TEST_SSH_PUBLIC_KEY"):
+            juju.add_ssh_key(ssh_key)
         yield juju
 
         if request.session.testsfailed:
