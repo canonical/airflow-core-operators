@@ -58,7 +58,7 @@ jobs:
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
             ghcr.io/canonical/reposcan:latest \
-            sbom "/workspace/${{ matrix.charm_path }}" \
+            reposcan sbom "/workspace/${{ matrix.charm_path }}" \
             -o "/workspace/${{ steps.meta.outputs.name }}-raw.cdx.json"
 
       - name: Set explicit charm name and version in SBOM metadata
