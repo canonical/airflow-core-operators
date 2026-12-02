@@ -2,6 +2,8 @@ name: Generate Per-Charm SBOMs
 
 on:
   workflow_dispatch:
+  push: # temporarily testing on this branch
+    branches: [release/generate-sbom]
 
 permissions:
   contents: read
