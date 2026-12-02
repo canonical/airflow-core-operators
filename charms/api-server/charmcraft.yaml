@@ -40,3 +40,6 @@ requires:
   ingress:
     interface: ingress
     limit: 1
+  receive-ca-cert:
+    interface: certificate_transfer
+    optional: true

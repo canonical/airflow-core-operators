@@ -11,6 +11,9 @@ from urllib.parse import urlparse
 import ops
 from charms.airflow_api_server_k8s.v0.airflow_api_server import AirflowAPIServerProvides
 from charms.airflow_coordinator_k8s.v0.airflow_coordinator import AirflowCoordinatorCoreRequires
+from charms.certificate_transfer_interface.v1.certificate_transfer import (
+    CertificateTransferRequires,
+)
 from charms.traefik_k8s.v2.ingress import (
     IngressPerAppRequirer,
 )
@@ -56,6 +59,9 @@ class AirflowApiServerCharm(ops.CharmBase):
             workload_container=self._container,
             callback=self._reconcile,
         )
+        self._certificate_transfer = CertificateTransferRequires(
+            self, constants.CERTIFICATE_TRANSFER_RELATION_ENDPOINT
+        )
 
         self._ingress = IngressPerAppRequirer(
             self,
@@ -71,6 +77,10 @@ class AirflowApiServerCharm(ops.CharmBase):
 
         self.framework.observe(self._ingress.on.ready, self._reconcile)
         self.framework.observe(self._ingress.on.revoked, self._reconcile)
+        self.framework.observe(
+            self._certificate_transfer.on.certificate_set_updated, self._reconcile
+        )
+        self.framework.observe(self._certificate_transfer.on.certificates_removed, self._reconcile)
 
     @property
     def _airflow_api_server_host(self) -> str:
@@ -252,6 +262,10 @@ class AirflowApiServerCharm(ops.CharmBase):
         if self._config_requires.otlp_endpoint:
             environment["OTEL_RESOURCE_ATTRIBUTES"] = self._otel_resource_attributes()
 
+        if self._certificate_transfer.get_all_certificates():
+            environment["REQUESTS_CA_BUNDLE"] = constants.CA_BUNDLE_PATH
+            environment["SSL_CERT_FILE"] = constants.CA_BUNDLE_PATH
+
         if environment:
             service["environment"] = environment
 
@@ -376,6 +390,41 @@ class AirflowApiServerCharm(ops.CharmBase):
 
         return True
 
+    def _write_ca_bundle(self) -> bool:
+        """Write certifi's public roots plus the CAs received over `receive-ca-cert`.
+
+        Returns:
+            True if the bundle was created or updated.
+
+        Raises:
+            ExitWithStatusError: If a Pebble operation fails.
+        """
+        if not (certificates := self._certificate_transfer.get_all_certificates()):
+            return False
+
+        try:
+            certifi_path, _ = self._container.exec(
+                ["python3", "-c", "import certifi; print(certifi.where())"]
+            ).wait_output()
+            public_roots = self._container.pull(certifi_path.strip()).read().rstrip()
+            bundle = "\n".join([public_roots, *sorted(certificates)]) + "\n"
+
+            path = constants.CA_BUNDLE_PATH
+            if self._container.exists(path) and self._container.pull(path).read() == bundle:
+                return False
+            self._container.push(
+                path,
+                bundle,
+                user=constants.WORKLOAD_USER,
+                group=constants.WORKLOAD_GROUP,
+                make_dirs=True,
+            )
+        except ops.pebble.Error as e:
+            logger.exception("Failed to write CA bundle: %s", e)
+            raise ExitWithStatusError("Failed to write CA bundle", ops.BlockedStatus) from e
+
+        return True
+
     def _reconcile(self, _) -> None:
         """Reconcile the charm state."""
         try:
@@ -402,8 +451,12 @@ class AirflowApiServerCharm(ops.CharmBase):
                     constants.WORKLOAD_USER, constants.WORKLOAD_GROUP
                 )
 
+            ca_bundle_updated = self._write_ca_bundle()
+
             self._add_layer_and_replan(
-                restart_service=airflow_config_updated or webserver_config_updated
+                restart_service=(
+                    airflow_config_updated or webserver_config_updated or ca_bundle_updated
+                )
             )
         except ExitWithStatusError as e:
             self.unit.status = e.status
