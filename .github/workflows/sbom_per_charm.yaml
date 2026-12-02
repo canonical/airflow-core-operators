@@ -43,34 +43,49 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Derive charm name and version
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Derive charm name, package name, and version
         id: meta
         run: |
           CHARM_NAME=$(basename "${{ matrix.charm_path }}")
+          # Read [project].name from the charm's pyproject.toml so uv --package matches exactly
+          PKG_NAME=$(python3 -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("${{ matrix.charm_path }}/pyproject.toml").read_text())["project"]["name"])')
           CHARM_VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo "${GITHUB_SHA::7}")
           echo "name=$CHARM_NAME" >> "$GITHUB_OUTPUT"
+          echo "pkg=$PKG_NAME" >> "$GITHUB_OUTPUT"
           echo "version=$CHARM_VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Generate SBOM with reposcan for specific charm
+      - name: Export locked runtime dependencies for charm
         run: |
-          docker run --rm \
-            -v "${{ github.workspace }}:/workspace" \
-            -w /workspace \
-            ghcr.io/canonical/reposcan:latest \
-            reposcan sbom "/workspace/${{ matrix.charm_path }}" \
-            -o "/workspace/${{ steps.meta.outputs.name }}-raw.cdx.json"
+          uv export --frozen \
+            --package "${{ steps.meta.outputs.pkg }}" \
+            --no-dev \
+            --no-emit-workspace \
+            -o "${{ matrix.charm_path }}/requirements.txt"
 
-      - name: Set explicit charm name and version in SBOM metadata
+      - name: Isolate charm directory in workspace
         run: |
-          jq --arg name "${{ steps.meta.outputs.name }}" \
-             --arg version "${{ steps.meta.outputs.version }}" \
-             '.metadata.component.name = $name | .metadata.component.version = $version' \
-             "${{ steps.meta.outputs.name }}-raw.cdx.json" > "${{ steps.meta.outputs.name }}-sbom.cdx.json"
+          TMP_DIR=$(mktemp -d)
+          cp -a "${{ matrix.charm_path }}/." "$TMP_DIR/"
+          find . -mindepth 1 -maxdepth 1 ! -name '.git' -exec rm -rf {} +
+          cp -a "$TMP_DIR/." .
+          rm -rf "$TMP_DIR"
+          # Remove pyproject.toml if you only want reposcan to scan the pinned requirements.txt
+          rm -f pyproject.toml
+          git add -A
 
-      - name: Upload Charm SBOM Artifact
-        uses: actions/upload-artifact@v4
+      - name: Generate SBOM with canonical/reposcan
+        uses: canonical/reposcan@main
         with:
-          name: sbom-${{ steps.meta.outputs.name }}
-          path: ${{ steps.meta.outputs.name }}-sbom.cdx.json
-          retention-days: 30
+          secrets: false
+          sast: false
+          iac: false
+          workflow: false
+          sca: false
+          sbom: true
+          code-scanning: false
