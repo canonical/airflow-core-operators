@@ -27,16 +27,14 @@ jobs:
         uv tool install tox
         cat >> "$GITHUB_ENV" <<'ENV'
         JUJU_TEST_COMMAND<<END_JUJU_TEST_COMMAND
-        key_dir=$(mktemp -d)
+        # Juju's snap cannot read keys from the host's /tmp.
+        key_dir=$(mktemp -d "$HOME/snap/juju/common/juju-test-ssh.XXXXXX")
         trap 'rm -rf "$key_dir"' EXIT
-        ssh-keygen -q -t ed25519 -N "" -f "$key_dir/id_ed25519"
+        export JUJU_TEST_SSH_KEY="$key_dir/id_ed25519"
+        ssh-keygen -q -t ed25519 -N "" -f "$JUJU_TEST_SSH_KEY"
         export JUJU_TEST_SSH_PUBLIC_KEY
-        JUJU_TEST_SSH_PUBLIC_KEY=$(<"$key_dir/id_ed25519.pub")
-        ssh-agent bash -euo pipefail -c '
-            ssh-add "$1"
-            shift
-            exec just integration "$@"
-        ' -- "$key_dir/id_ed25519" "$@"
+        JUJU_TEST_SSH_PUBLIC_KEY=$(<"$JUJU_TEST_SSH_KEY.pub")
+        just integration "$@"
         END_JUJU_TEST_COMMAND
         ENV
       # TODO: change PostgreSQL to 16/stable once #69 is fixed

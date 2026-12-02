@@ -230,7 +230,12 @@ def get_pebble_service_status(
 ) -> dict[str, str]:
     """Return Pebble service status fields for a unit container."""
     container = constants.CONTAINER_NAMES[component]
-    services_text = juju.ssh(unit, "pebble services || true", container=container)
+    services_text = juju.ssh(
+        unit,
+        "pebble services || true",
+        container=container,
+        ssh_key=constants.JUJU_TEST_SSH_KEY,
+    )
     lines = [line for line in services_text.splitlines() if line.strip()]
     for line in lines[1:]:
         parts = line.split()
@@ -261,6 +266,7 @@ def push_text_file(
         unit,
         f"mkdir -p {destination_directory}",
         container=container,
+        ssh_key=constants.JUJU_TEST_SSH_KEY,
     )
 
     # Copy the file
@@ -268,4 +274,5 @@ def push_text_file(
         str(local_path),
         f"{unit}:{destination_path}",
         container=container,
+        ssh_key=constants.JUJU_TEST_SSH_KEY,
     )

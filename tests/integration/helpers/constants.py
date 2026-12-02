@@ -13,6 +13,7 @@ from pathlib import Path
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+JUJU_TEST_SSH_KEY = os.environ.get("JUJU_TEST_SSH_KEY")
 INTEGRATION_DAGS_DIR = REPO_ROOT / "tests" / "integration" / "dags"
 FUNCTIONAL_DAG_TEMPLATE = INTEGRATION_DAGS_DIR / "functional_test_dag.py"
 FUNCTIONAL_DAG_ID = "test_functional_dag"

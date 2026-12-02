@@ -8,17 +8,53 @@
 
 import shlex
 import time
+from pathlib import Path
+from unittest.mock import Mock
+
 import pytest
 import jubilant
 from tenacity import Retrying, stop_after_attempt, wait_fixed
 
-from tests.integration.conftest import pebble_service_is_running
+from tests.integration.conftest import (
+    get_pebble_service_status,
+    pebble_service_is_running,
+)
 from tests.integration.helpers.airflow_helpers import (
     json_from_airflow,
     read_airflow_config,
     set_coordinator_config_value,
 )
 import tests.integration.helpers.constants as constants
+
+
+@pytest.mark.parametrize("ssh_key", [None, "/tmp/test-ssh-key"])
+@pytest.mark.parametrize("snap", [False, True])
+def test_ssh_and_scp_use_configured_key(monkeypatch, tmp_path, ssh_key, snap):
+    """Pass the optional test key through to SSH and SCP commands."""
+    monkeypatch.setattr(constants, "JUJU_TEST_SSH_KEY", ssh_key)
+    monkeypatch.setattr(jubilant.Juju, "_juju_is_snap", snap)
+    monkeypatch.setattr(jubilant.Juju, "_temp_dir", str(tmp_path))
+    juju = jubilant.Juju(model="test")
+
+    def run_cli(*args):
+        if args[0] == "scp":
+            Path(args[-1]).write_text("[core]\nexecutor=LocalExecutor\n")
+            return ""
+        return "Service Startup Current\nscheduler enabled active\n"
+
+    cli = Mock(side_effect=run_cli)
+    monkeypatch.setattr(juju, "cli", cli)
+
+    get_pebble_service_status(juju, "scheduler", "scheduler/0", "scheduler")
+    config = read_airflow_config(juju, "scheduler/0", "airflow-scheduler")
+    assert config.get("core", "executor") == "LocalExecutor"
+
+    assert [call.args[0] for call in cli.call_args_list] == ["ssh", "scp"]
+    for call in cli.call_args_list:
+        args = call.args
+        assert ("--ssh-key" in args) == (ssh_key is not None)
+        if ssh_key is not None:
+            assert args[args.index("--ssh-key") + 1] == ssh_key
 
 
 @pytest.mark.parametrize("component, app", list(constants.CORE_CHARMS.items()))
@@ -50,6 +86,7 @@ def test_airflow_config_options_present_and_rewritten_on_relation_change(
         target_unit,
         f"test -f {shlex.quote(constants.AIRFLOW_CONFIG_PATH)} && echo OK || echo MISSING",
         container=target_container,
+        ssh_key=constants.JUJU_TEST_SSH_KEY,
     )
     assert "OK" not in output
 
@@ -75,6 +112,7 @@ def test_database_connectivity_from_scheduler(
         "bash -lc "
         + shlex.quote("airflow db check && echo DB_CHECK_OK || echo DB_CHECK_FAILED"),
         container=constants.CONTAINER_NAMES["scheduler"],
+        ssh_key=constants.JUJU_TEST_SSH_KEY,
     )
     assert "DB_CHECK_OK" in out, f"Failed to connect to the DB: {out}"
 
@@ -107,6 +145,7 @@ def test_config_change_propagates_and_dags_reserialize(
         f"{constants.CORE_CHARMS['dag-processor']}/0",
         "bash -lc " + shlex.quote("airflow dags reserialize || true"),
         container=constants.CONTAINER_NAMES["dag-processor"],
+        ssh_key=constants.JUJU_TEST_SSH_KEY,
     )
 
     for attempt in Retrying(
@@ -120,6 +159,7 @@ def test_config_change_propagates_and_dags_reserialize(
                 "bash -lc "
                 + shlex.quote("PYTHONWARNINGS=ignore airflow dags list --output json"),
                 container=constants.CONTAINER_NAMES["scheduler"],
+                ssh_key=constants.JUJU_TEST_SSH_KEY,
             )
             dags = json_from_airflow(out)
             assert isinstance(dags, list) and len(dags) > 0, (
@@ -167,11 +207,13 @@ def test_scheduler_scale_and_resilience(
                 "bash -lc "
                 + shlex.quote(f"airflow dags trigger {dag_id} --run-id {run_id}"),
                 container=constants.CONTAINER_NAMES["scheduler"],
+                ssh_key=constants.JUJU_TEST_SSH_KEY,
             )
             juju.ssh(
                 unit_name,
                 "bash -lc " + shlex.quote(f"airflow dags unpause {dag_id}"),
                 container=constants.CONTAINER_NAMES["scheduler"],
+                ssh_key=constants.JUJU_TEST_SSH_KEY,
             )
 
             for attempt in Retrying(
@@ -186,6 +228,7 @@ def test_scheduler_scale_and_resilience(
                             f"airflow dags list-runs {dag_id} --output json"
                         ),
                         container=constants.CONTAINER_NAMES["scheduler"],
+                        ssh_key=constants.JUJU_TEST_SSH_KEY,
                     )
                     runs = json_from_airflow(out)
                     # TODO: remove "failed" from accepted run state after
