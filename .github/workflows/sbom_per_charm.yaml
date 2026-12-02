@@ -1,0 +1,65 @@
+name: Generate Per-Charm SBOMs
+
+on:
+  workflow_dispatch:
+
+jobs:
+  discover-charms:
+    runs-on: ubuntu-latest
+    outputs:
+      charms: ${{ steps.find.outputs.charms }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Discover charm directories
+        id: find
+        run: |
+          # Finds every directory containing charmcraft.yaml and outputs a JSON list of paths
+          CHARMS=$(find . -maxdepth 3 -name "charmcraft.yaml" -exec dirname {} \; | sed 's|^\./||' | jq -R -s -c 'split("\n") | map(select(length > 0))')
+          echo "Discovered charms: $CHARMS"
+          echo "charms=$CHARMS" >> "$GITHUB_OUTPUT"
+
+  generate-sbom:
+    needs: discover-charms
+    if: ${{ needs.discover-charms.outputs.charms != '[]' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        charm_path: ${{ fromJson(needs.discover-charms.outputs.charms) }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Derive charm name and version
+        id: meta
+        run: |
+          CHARM_NAME=$(basename "${{ matrix.charm_path }}")
+          # Use git tag/describe if available, otherwise fall back to short commit SHA
+          CHARM_VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo "${GITHUB_SHA::7}")
+          echo "name=$CHARM_NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$CHARM_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Generate CycloneDX SBOM with Syft
+        uses: anchore/sbom-action@v0
+        with:
+          path: ${{ matrix.charm_path }}
+          format: cyclonedx-json
+          output-file: ${{ steps.meta.outputs.name }}-sbom.cdx.json
+          # Sets top-level metadata.component.name and version, eliminating the directory-source warning
+          syft-args: >-
+            --source-name "${{ steps.meta.outputs.name }}"
+            --source-version "${{ steps.meta.outputs.version }}"
+
+      - name: Verify SBOM metadata
+        run: |
+          jq '.metadata.component | {name, version}' "${{ steps.meta.outputs.name }}-sbom.cdx.json"
+
+      - name: Upload Charm SBOM Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-${{ steps.meta.outputs.name }}
+          path: ${{ steps.meta.outputs.name }}-sbom.cdx.json
+          retention-days: 30
