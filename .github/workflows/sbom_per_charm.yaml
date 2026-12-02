@@ -3,6 +3,15 @@ name: Generate Per-Charm SBOMs
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+  security-events: write # upload SARIF to the code-scanning pane
+  pull-requests: write # post the results summary as a PR comment
+
+concurrency:
+  group: $ {{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   discover-charms:
     runs-on: ubuntu-latest
@@ -37,25 +46,25 @@ jobs:
         id: meta
         run: |
           CHARM_NAME=$(basename "${{ matrix.charm_path }}")
-          # Use git tag/describe if available, otherwise fall back to short commit SHA
           CHARM_VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo "${GITHUB_SHA::7}")
           echo "name=$CHARM_NAME" >> "$GITHUB_OUTPUT"
           echo "version=$CHARM_VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Generate CycloneDX SBOM with Syft
-        uses: anchore/sbom-action@v0
-        with:
-          path: ${{ matrix.charm_path }}
-          format: cyclonedx-json
-          output-file: ${{ steps.meta.outputs.name }}-sbom.cdx.json
-          # Sets top-level metadata.component.name and version, eliminating the directory-source warning
-          syft-args: >-
-            --source-name "${{ steps.meta.outputs.name }}"
-            --source-version "${{ steps.meta.outputs.version }}"
-
-      - name: Verify SBOM metadata
+      - name: Generate SBOM with reposcan for specific charm
         run: |
-          jq '.metadata.component | {name, version}' "${{ steps.meta.outputs.name }}-sbom.cdx.json"
+          docker run --rm \
+            -v "${{ github.workspace }}:/workspace" \
+            -w /workspace \
+            ghcr.io/canonical/reposcan:latest \
+            sbom "/workspace/${{ matrix.charm_path }}" \
+            -o "/workspace/${{ steps.meta.outputs.name }}-raw.cdx.json"
+
+      - name: Set explicit charm name and version in SBOM metadata
+        run: |
+          jq --arg name "${{ steps.meta.outputs.name }}" \
+             --arg version "${{ steps.meta.outputs.version }}" \
+             '.metadata.component.name = $name | .metadata.component.version = $version' \
+             "${{ steps.meta.outputs.name }}-raw.cdx.json" > "${{ steps.meta.outputs.name }}-sbom.cdx.json"
 
       - name: Upload Charm SBOM Artifact
         uses: actions/upload-artifact@v4
