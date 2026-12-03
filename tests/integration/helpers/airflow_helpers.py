@@ -39,7 +39,12 @@ def read_airflow_config(
     parser = configparser.ConfigParser()
 
     with tempfile.NamedTemporaryFile(mode="w+", encoding="utf-8") as f:
-        juju.scp(f"{unit}:{path}", f.name, container=container)
+        juju.scp(
+            f"{unit}:{path}",
+            f.name,
+            container=container,
+            ssh_key=constants.JUJU_TEST_SSH_KEY,
+        )
         f.seek(0)
         parser.read_file(f)  # returns None; parser is mutated
     return parser
@@ -60,4 +65,8 @@ def set_coordinator_config_value(
         "True" if value is True else "False" if value is False else str(value)
     )
     cmd = f"sed -i 's/^{key} = .*/{key} = {rendered_value}/' {template_path}"
-    juju.ssh(coordinator_unit, "bash -lc " + shlex.quote(cmd))
+    juju.ssh(
+        coordinator_unit,
+        "bash -lc " + shlex.quote(cmd),
+        ssh_key=constants.JUJU_TEST_SSH_KEY,
+    )

@@ -19,11 +19,24 @@ jobs:
     with:
       juju-channel: "4.1/edge"
       test-commands: >-
-        ["just integration tests/integration/test_charms.py",
-         "just integration tests/integration/test_dag_execution.py",
-         "just integration tests/integration/test_functional.py",
-         "just integration tests/integration/test_ingress.py"]
-      setup-command: uv tool install tox
+        ["bash -euo pipefail -c \"$JUJU_TEST_COMMAND\" -- tests/integration/test_charms.py",
+         "bash -euo pipefail -c \"$JUJU_TEST_COMMAND\" -- tests/integration/test_dag_execution.py",
+         "bash -euo pipefail -c \"$JUJU_TEST_COMMAND\" -- tests/integration/test_functional.py",
+         "bash -euo pipefail -c \"$JUJU_TEST_COMMAND\" -- tests/integration/test_ingress.py"]
+      setup-command: |
+        uv tool install tox
+        cat >> "$GITHUB_ENV" <<'ENV'
+        JUJU_TEST_COMMAND<<END_JUJU_TEST_COMMAND
+        # Juju's snap cannot read keys from the host's /tmp.
+        key_dir=$(mktemp -d "$HOME/snap/juju/common/juju-test-ssh.XXXXXX")
+        trap 'rm -rf "$key_dir"' EXIT
+        export JUJU_TEST_SSH_KEY="$key_dir/id_ed25519"
+        ssh-keygen -q -t ed25519 -N "" -f "$JUJU_TEST_SSH_KEY"
+        export JUJU_TEST_SSH_PUBLIC_KEY
+        JUJU_TEST_SSH_PUBLIC_KEY=$(<"$JUJU_TEST_SSH_KEY.pub")
+        just integration "$@"
+        END_JUJU_TEST_COMMAND
+        ENV
       # TODO: change PostgreSQL to 16/stable once #69 is fixed
       extra-env: '{"POSTGRES_CHANNEL":"14/stable","POSTGRES_FORCE_DEPLOY":"1"}'
       purge-docker: true

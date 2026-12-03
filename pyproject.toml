@@ -13,7 +13,7 @@ dependencies = []
 integration = [
   "tox",
   "pytest",
-  "jubilant",
+  "jubilant>=1.15.0",
   "requests",
   "PyYAML",
   "tenacity",
