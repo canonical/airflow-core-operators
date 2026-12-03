@@ -1,4 +1,4 @@
-name: reposcan
+name: Vulnerability Discovery and Identification
 
 on:
   pull_request:
