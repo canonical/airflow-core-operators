@@ -62,6 +62,7 @@ def test_pebble_services_and_config_exist(
                 f"{app}/0",
                 f"test -f {shlex.quote(constants.AIRFLOW_CONFIG_PATH)} && echo OK || echo MISSING",
                 container=constants.CONTAINER_NAMES[component],
+                ssh_key=constants.JUJU_TEST_SSH_KEY,
             )
             assert "OK" in output, (
                 f"{app}: expected {constants.AIRFLOW_CONFIG_PATH} to exist"
@@ -71,6 +72,7 @@ def test_pebble_services_and_config_exist(
                 f"{app}/0",
                 f"stat -c '%U:%G' {shlex.quote(constants.AIRFLOW_CONFIG_PATH)}",
                 container=constants.CONTAINER_NAMES[component],
+                ssh_key=constants.JUJU_TEST_SSH_KEY,
             ).strip()
             assert (
                 ownership == f"{constants.WORKLOAD_USER}:{constants.WORKLOAD_GROUP}"
@@ -111,7 +113,9 @@ def test_airflow_cluster_health_via_api_endpoint(
         f"curl -s http://{service_host}/api/v2/monitor/health || true"
     )
     out = juju.ssh(
-        f"{constants.CORE_CHARMS['api-server']}/0", "bash -lc " + shlex.quote(check_cmd)
+        f"{constants.CORE_CHARMS['api-server']}/0",
+        "bash -lc " + shlex.quote(check_cmd),
+        ssh_key=constants.JUJU_TEST_SSH_KEY,
     )
 
     parts = out.split("---", 1)
@@ -237,7 +241,11 @@ def _accepted_otlp_counter(
         rf"^{re.escape(metric_name)}(?:\{{([^}}]*)\}})?\s+([0-9.eE+-]+)$",
         re.MULTILINE,
     )
-    metrics_out = juju.ssh(collector_unit, "curl -s http://localhost:8888/metrics")
+    metrics_out = juju.ssh(
+        collector_unit,
+        "curl -s http://localhost:8888/metrics",
+        ssh_key=constants.JUJU_TEST_SSH_KEY,
+    )
     return next(
         (
             float(m.group(2))
@@ -260,6 +268,7 @@ def _emit_airflow_logs(juju: jubilant.Juju, component: str = "api-server") -> No
         juju.ssh(
             f"{constants.CORE_CHARMS[component]}/0",
             f"curl -s {url} > /dev/null || true",
+            ssh_key=constants.JUJU_TEST_SSH_KEY,
         )
 
 
@@ -293,6 +302,7 @@ def test_send_otlp_propagates_otel_config_to_core_charms(
                 f"{app}/0",
                 "pebble plan",
                 container=constants.CONTAINER_NAMES[component],
+                ssh_key=constants.JUJU_TEST_SSH_KEY,
             )
         )
         assert not plan.get("log-targets")
@@ -347,6 +357,7 @@ def test_send_otlp_propagates_otel_config_to_core_charms(
                             f"{app}/0",
                             "pebble plan",
                             container=constants.CONTAINER_NAMES[component],
+                            ssh_key=constants.JUJU_TEST_SSH_KEY,
                         )
                     )
                     log_targets = plan.get("log-targets", {})
@@ -425,6 +436,7 @@ def test_send_otlp_propagates_otel_config_to_core_charms(
                             f"{app}/0",
                             "pebble plan",
                             container=constants.CONTAINER_NAMES[component],
+                            ssh_key=constants.JUJU_TEST_SSH_KEY,
                         )
                     )
                     log_targets = plan.get("log-targets", {})
@@ -519,6 +531,7 @@ def test_send_otlp_propagates_otel_config_to_core_charms(
                             f"{app}/0",
                             "pebble plan",
                             container=constants.CONTAINER_NAMES[component],
+                            ssh_key=constants.JUJU_TEST_SSH_KEY,
                         )
                     )
                     log_targets = plan.get("log-targets", {})
@@ -580,6 +593,7 @@ def test_send_otlp_propagates_otel_config_to_core_charms(
                             f"{app}/0",
                             "pebble plan",
                             container=constants.CONTAINER_NAMES[component],
+                            ssh_key=constants.JUJU_TEST_SSH_KEY,
                         )
                     )
                     log_targets = plan.get("log-targets", {})

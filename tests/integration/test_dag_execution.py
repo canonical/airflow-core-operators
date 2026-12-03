@@ -36,7 +36,12 @@ def test_dag_discovery_and_execution(
             str(constants.FUNCTIONAL_DAG_TEMPLATE),
         )
 
-        juju.ssh(unit, f"ls -l {constants.DAGS_FILE}", container=container)
+        juju.ssh(
+            unit,
+            f"ls -l {constants.DAGS_FILE}",
+            container=container,
+            ssh_key=constants.JUJU_TEST_SSH_KEY,
+        )
 
     for component, app in constants.CORE_CHARMS.items():
         unit = f"{app}/0"
@@ -45,6 +50,7 @@ def test_dag_discovery_and_execution(
             unit,
             "bash -lc " + shlex.quote("airflow dags reserialize"),
             container=container,
+            ssh_key=constants.JUJU_TEST_SSH_KEY,
         )
 
     juju.wait(jubilant.all_agents_idle, timeout=15 * 60)
@@ -60,6 +66,7 @@ def test_dag_discovery_and_execution(
                 "bash -lc "
                 + shlex.quote("PYTHONWARNINGS=ignore airflow dags list --output json"),
                 container=constants.CONTAINER_NAMES["scheduler"],
+                ssh_key=constants.JUJU_TEST_SSH_KEY,
             )
 
             dags = json_from_airflow(out)
@@ -78,6 +85,7 @@ def test_dag_discovery_and_execution(
             f"airflow dags trigger {constants.FUNCTIONAL_DAG_ID} --run-id {run_id}"
         ),
         container=constants.CONTAINER_NAMES["scheduler"],
+        ssh_key=constants.JUJU_TEST_SSH_KEY,
     )
 
     queued_or_running = False
@@ -94,6 +102,7 @@ def test_dag_discovery_and_execution(
                     f"PYTHONWARNINGS=ignore NO_COLOR=1 CLICOLOR=0 TERM=dumb airflow dags list-runs {constants.FUNCTIONAL_DAG_ID} --output json"
                 ),
                 container=constants.CONTAINER_NAMES["scheduler"],
+                ssh_key=constants.JUJU_TEST_SSH_KEY,
             )
             runs = json_from_airflow(out)
             for run in runs if isinstance(runs, list) else []:
