@@ -135,7 +135,7 @@ def test_restart_when_ca_rotates(
     context, state, running_container, api_server_relation, workload_fs
 ):
     """A changed CA set rewrites the bundle and restarts the running service once."""
-    ca_relation = _ca_relation(CA_1, CA_2)
+    ca_relation = _ca_relation(CA_2)
     (workload_fs[1] / "ca-bundle.pem").write_text(f"{PUBLIC_ROOTS}{CA_1}\n")
     container = _container(running_container, workload_fs, environment=CA_ENV)
 
@@ -148,7 +148,7 @@ def test_restart_when_ca_rotates(
     )
 
     assert state_out.unit_status == ops.ActiveStatus()
-    assert (workload_fs[1] / "ca-bundle.pem").read_text() == f"{PUBLIC_ROOTS}{CA_1}\n{CA_2}\n"
+    assert (workload_fs[1] / "ca-bundle.pem").read_text() == f"{PUBLIC_ROOTS}{CA_2}\n"
     restart_mock.assert_called_once()
 
 
@@ -159,16 +159,20 @@ def test_ca_env_removed_when_relation_broken(
     ca_relation = _ca_relation(CA_1)
     container = _container(running_container, workload_fs, environment=CA_ENV)
 
-    state_out, environment, _ = _run(
-        context,
-        state,
-        container,
-        [api_server_relation, ca_relation],
-        context.on.relation_broken(ca_relation),
-    )
+    with unittest.mock.patch.object(
+        ops.model.Container, "replan", autospec=True, side_effect=ops.model.Container.replan
+    ) as replan_mock:
+        state_out, environment, _ = _run(
+            context,
+            state,
+            container,
+            [api_server_relation, ca_relation],
+            context.on.relation_broken(ca_relation),
+        )
 
     assert state_out.unit_status == ops.ActiveStatus()
     assert not environment
+    replan_mock.assert_called_once()
 
 
 def test_blocked_when_ca_bundle_write_fails(
