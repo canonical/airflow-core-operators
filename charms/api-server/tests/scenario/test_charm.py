@@ -8,6 +8,7 @@ import logging
 import unittest.mock
 
 import ops
+import pytest
 from charms.airflow_coordinator_k8s.v0.airflow_coordinator import AirflowCoordinatorCoreRequires
 
 import constants
@@ -318,6 +319,63 @@ def test_no_restart_when_config_unchanged(context, state, container, api_server_
 
     assert state_out.unit_status == ops.ActiveStatus()
     restart_mock.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected_reconcile"),
+    [
+        pytest.param(None, "new chain", True, id="added"),
+        pytest.param("old chain", "new chain", True, id="rotated"),
+        pytest.param("old chain", None, True, id="removed"),
+        pytest.param("old chain", "old chain", False, id="unchanged"),
+    ],
+)
+def test_tls_ca_chain_only_change_reconciles(
+    context, state, container, tmp_path, before, after, expected_reconcile
+):
+    """Isolated CA changes reconcile and write the latest chain without a config change."""
+    secret = ops.testing.Secret({"sensitive-data": json.dumps({"secret": "s3cret"})})
+    ca_path = f"{constants.AIRFLOW_HOME}/test-ca.pem"
+    container = dataclasses.replace(
+        container,
+        mounts={
+            "airflow-home": ops.testing.Mount(location=constants.AIRFLOW_HOME, source=tmp_path)
+        },
+    )
+    relation_data = {
+        "config-template": "[core]\nfernet_key = {{ secret }}\n",
+        "secret-sensitive-data": secret.id,
+    }
+    relation = ops.testing.Relation(
+        "airflow-coordinator",
+        remote_app_data=(
+            relation_data
+            if before is None
+            else {**relation_data, "tls-ca-chains": json.dumps({ca_path: before})}
+        ),
+    )
+    initial_state = dataclasses.replace(
+        state, relations=[relation], secrets=[secret], containers=[container]
+    )
+    state_out = context.run(context.on.relation_changed(relation), initial_state)
+    updated_relation = dataclasses.replace(
+        state_out.get_relation(relation.id),
+        remote_app_data=(
+            relation_data
+            if after is None
+            else {**relation_data, "tls-ca-chains": json.dumps({ca_path: after})}
+        ),
+    )
+    pending_status = ops.MaintenanceStatus("Awaiting CA reconciliation")
+    updated_state = dataclasses.replace(
+        state_out, relations=[updated_relation], unit_status=pending_status
+    )
+
+    state_out = context.run(context.on.relation_changed(updated_relation), updated_state)
+
+    assert state_out.unit_status == (ops.ActiveStatus() if expected_reconcile else pending_status)
+    if after is not None:
+        assert (tmp_path / "test-ca.pem").read_text() == after
 
 
 def test_otel_config_rendered_and_otlp_endpoint_exposed(context, state, container):
