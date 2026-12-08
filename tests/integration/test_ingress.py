@@ -50,14 +50,14 @@ def _health_check_via_url(url: str):
                 f"Health endpoint returned {resp.status_code}: {resp.text[:200]}"
             )
 
-        content_type = resp.headers.get("Content-Type", "")
-        assert "json" in content_type, (
-            f"Expected JSON response, got Content-Type={content_type}: {resp.text[:200]}"
-        )
-        health = resp.json()
-        assert all(v["status"] == "healthy" for v in health.values()), (
-            f"Not all components healthy: {health}"
-        )
+            content_type = resp.headers.get("Content-Type", "")
+            assert "json" in content_type, (
+                f"Expected JSON response, got Content-Type={content_type}: {resp.text[:200]}"
+            )
+            health = resp.json()
+            assert all(v["status"] == "healthy" for v in health.values()), (
+                f"Not all components healthy: {health}"
+            )
 
 
 def test_http_health_check_via_ingress(juju: jubilant.Juju, traefik_ingress_stack):
