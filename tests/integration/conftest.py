@@ -82,11 +82,21 @@ def deployed_stack(juju: jubilant.Juju, core_charms: dict):
         f"{constants.POSTGRES_APP}:database",
     )
 
-    juju.deploy(
-        constants.COORDINATOR_APP,
-        app=constants.COORDINATOR_APP,
-        channel=constants.COORDINATOR_CHANNEL,
-    )
+    if coord_charm_path := os.environ.get("COORDINATOR_CHARM_PATH"):
+        coord_resources = {}
+        if coord_image := os.environ.get("COORDINATOR_IMAGE"):
+            coord_resources["airflow-coordinator-image"] = coord_image
+        juju.deploy(
+            coord_charm_path,
+            app=constants.COORDINATOR_APP,
+            resources=coord_resources or None,
+        )
+    else:
+        juju.deploy(
+            constants.COORDINATOR_APP,
+            app=constants.COORDINATOR_APP,
+            channel=constants.COORDINATOR_CHANNEL,
+        )
 
     existing_apps = set(juju.status().apps)
     for component, app in constants.CORE_CHARMS.items():
