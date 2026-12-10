@@ -106,6 +106,7 @@ pod spec files
 - the coordinator charm updates anything that affects the airflow config and/or
 k8s executor pod spec files
 - the coordinator charm adds, changes, or removes the webserver config template
+- the coordinator charm adds, changes, or removes TLS CA chains
 - the relation with the coordinator charm is broken
 
 ### Provider Charm
@@ -174,7 +175,7 @@ LIBAPI = 0
 
 # Increment this PATCH version before using `charmcraft publish-lib` or reset
 # to 0 if you are raising the major API version
-LIBPATCH = 11
+LIBPATCH = 13
 
 
 logger = logging.getLogger(__name__)
@@ -472,6 +473,7 @@ class AirflowCoordinatorRequirerEventHandler(
             or "kubernetes-executor-pod-spec" in _diff.changed
             or "sensitive-data" in _diff.changed
             or "webserver-config-template" in (_diff.added | _diff.changed | _diff.deleted)
+            or "tls-ca-chains" in (_diff.added | _diff.changed | _diff.deleted)
             or "otlp-endpoint" in _diff.added
             or "otlp-endpoint" in _diff.changed
             or "otlp-endpoint" in _diff.deleted
@@ -764,7 +766,6 @@ class AirflowCoordinatorProviderEventHandler(
                     model.kubernetes_executor_pod_spec = None
                     model.webserver_config_template = None
                     model.otlp_endpoint = None
-                    model.loki_endpoints = None
                     # a truthy value assigned to avoid underlying secret from being deleted
                     model.sensitive_data = json.dumps({})
 
