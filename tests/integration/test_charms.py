@@ -688,16 +688,14 @@ def test_charm_logging_propagates_and_forwards_to_loki(
         )
 
         # Trigger a config change on the coordinator so all 4 core charms run a reconcile hook.
-        # Wait until Loki's ingester ring is ready to accept pushes.
+        # Wait until Loki's ingester ring is ready to accept pushes (HTTP 200).
         for _ in range(24):
-            if (
-                "ready"
-                in juju.ssh(
-                    "loki/0",
-                    "curl -s http://localhost:3100/ready",
-                    ssh_key=constants.JUJU_TEST_SSH_KEY,
-                ).lower()
-            ):
+            status_code = juju.ssh(
+                "loki/0",
+                "curl -s -o /dev/null -w '%{http_code}' http://localhost:3100/ready",
+                ssh_key=constants.JUJU_TEST_SSH_KEY,
+            ).strip()
+            if status_code == "200":
                 break
             time.sleep(5)
         else:
@@ -773,7 +771,7 @@ def test_charm_logging_propagates_and_forwards_to_loki(
             error=jubilant.any_error,
             timeout=10 * 60,
         )
-        time.sleep(5)
+        time.sleep(15)
         core_selector = (
             f'{{juju_model="{juju.model}", job="charm-logs", '
             'juju_application=~"airflow-(api-server|scheduler|dag-processor|triggerer)-k8s"}'
