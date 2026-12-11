@@ -834,3 +834,57 @@ def test_replan_failure_with_service_in_error_logs_crash(
 
     assert state_out.unit_status == ops.BlockedStatus("Failed to replan Pebble services")
     _assert_single_security_event(caplog, "sys_crash:PebbleServiceError", status="error")
+
+
+def test_charm_logging_attaches_loki_handler_and_forwards_owasp_events(context, state, container):
+    """Coordinator-propagated loki-endpoints attaches LokiHandler and forwards OWASP events."""
+    import logging
+
+    import cosl.loki_logger
+
+    endpoint_url = "http://otel-collector-0.otel-collector-endpoints:3500/loki/api/v1/push"
+    secret = ops.testing.Secret({"sensitive-data": json.dumps({"secret": "s3cret"})})
+    relation = ops.testing.Relation(
+        "airflow-coordinator",
+        remote_app_data={
+            "config-template": "[core]\nfernet_key = {{ secret }}\n",
+            "secret-sensitive-data": secret.id,
+            "loki-endpoints": json.dumps([endpoint_url]),
+        },
+    )
+    state_in = dataclasses.replace(state, relations=[relation], secrets=[secret])
+
+    root_logger = logging.getLogger()
+    before_handlers = list(root_logger.handlers)
+    try:
+        with unittest.mock.patch.object(cosl.loki_logger.LokiHandler, "emit") as mock_emit:
+            state_out = context.run(context.on.pebble_ready(container), state_in)
+            loki_handlers = [
+                h
+                for h in root_logger.handlers
+                if h not in before_handlers and isinstance(h, cosl.loki_logger.LokiHandler)
+            ]
+            assert len(loki_handlers) == 1
+            labels = loki_handlers[0].emitter.labels
+            assert labels["model"] == state.model.name
+            assert labels["model_uuid"] == state.model.uuid
+            assert labels["application"] == state.model.name or labels["application"]
+            assert labels["charm_name"]
+            assert labels["unit"]
+            assert any(
+                "sys_startup" in str(call.args[0].getMessage())
+                for call in mock_emit.call_args_list
+            )
+    finally:
+        root_logger.handlers[:] = before_handlers
+
+    assert state_out.unit_status == ops.ActiveStatus()
+
+    # Relation broken clears loki_endpoints and does not attach LokiHandler
+    rel_after = state_out.get_relation(relation.id)
+    with context(context.on.relation_broken(rel_after), state_out) as mgr:
+        assert mgr.charm._loki_push_api_endpoints == []
+    assert not any(
+        isinstance(h, cosl.loki_logger.LokiHandler) and h not in before_handlers
+        for h in root_logger.handlers
+    )

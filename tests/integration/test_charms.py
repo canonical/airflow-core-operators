@@ -629,3 +629,196 @@ def test_send_otlp_propagates_otel_config_to_core_charms(
             ),
             timeout=5 * 60,
         )
+
+
+def _query_loki_streams(
+    juju: jubilant.Juju,
+    logql: str,
+    start_ns: int,
+    loki_unit: str = "loki/0",
+) -> list[dict]:
+    """Query Loki's query_range API from inside the Loki unit."""
+    import urllib.parse
+
+    encoded_query = urllib.parse.quote(logql, safe="")
+    url = f"http://localhost:3100/loki/api/v1/query_range?query={encoded_query}&start={start_ns}&limit=500"
+    raw = juju.ssh(loki_unit, f"curl -s '{url}'", ssh_key=constants.JUJU_TEST_SSH_KEY)
+    payload = json.loads(raw)
+    assert payload.get("status") == "success", f"Unexpected Loki response: {raw}"
+    return payload.get("data", {}).get("result", [])
+
+
+def test_charm_logging_propagates_and_forwards_to_loki(
+    juju: jubilant.Juju, deployed_stack
+):
+    """Verify coordinator propagates loki_endpoints to all 4 core charms and stops on removal."""
+    import time
+
+    juju.deploy("loki-k8s", app="loki", channel="2/stable", trust=True)
+    juju.deploy(
+        "opentelemetry-collector-k8s", app="otelcol", channel="0.130/stable", trust=True
+    )
+
+    try:
+        juju.wait(
+            lambda status: (
+                jubilant.all_active(status, "otelcol", "loki")
+                and jubilant.all_agents_idle(status, "otelcol", "loki")
+            ),
+            timeout=10 * 60,
+        )
+        juju.integrate("otelcol:send-loki-logs", "loki:logging")
+        juju.integrate(
+            f"{constants.COORDINATOR_APP}:logging", "otelcol:receive-loki-logs"
+        )
+        juju.wait(
+            lambda status: (
+                jubilant.all_active(
+                    status,
+                    constants.COORDINATOR_APP,
+                    *constants.CORE_APPS,
+                    "otelcol",
+                    "loki",
+                )
+                and jubilant.all_agents_idle(status)
+                and "logging" in status.apps[constants.COORDINATOR_APP].relations
+            ),
+            error=jubilant.any_error,
+            timeout=10 * 60,
+        )
+
+        # Trigger a config change on the coordinator so all 4 core charms run a reconcile hook.
+        # Wait until Loki's ingester ring is ready to accept pushes (HTTP 200).
+        for _ in range(24):
+            status_code = juju.ssh(
+                "loki/0",
+                "curl -s -o /dev/null -w '%{http_code}' http://localhost:3100/ready",
+                ssh_key=constants.JUJU_TEST_SSH_KEY,
+            ).strip()
+            if status_code == "200":
+                break
+            time.sleep(5)
+        else:
+            raise AssertionError("Loki did not become ready to ingest logs")
+
+        # Trigger a config change on the coordinator so all 4 core charms run a reconcile hook
+        # and restart their services (emitting OWASP sys_restart events).
+        reconcile_ns = time.time_ns()
+        juju.config(constants.COORDINATOR_APP, {"core_parallelism": "64"})
+        juju.wait(
+            lambda status: jubilant.all_agents_idle(
+                status, constants.COORDINATOR_APP, *constants.CORE_APPS
+            ),
+            error=jubilant.any_error,
+            timeout=10 * 60,
+        )
+
+        # Verify every core charm delivered charm logs (with juju_* + job='charm-logs') and
+        # OWASP JSON events to Loki.
+        expected_apps = set(constants.CORE_APPS)
+        seen_apps: set[str] = set()
+        owasp_apps: set[str] = set()
+        logql = f'{{juju_model="{juju.model}", job="charm-logs"}}'
+        for attempt in Retrying(
+            stop=stop_after_attempt(18), wait=wait_fixed(5), reraise=True
+        ):
+            with attempt:
+                streams = _query_loki_streams(juju, logql, reconcile_ns)
+                for stream in streams:
+                    labels = stream.get("stream", {})
+                    app = labels.get("juju_application")
+                    if app in expected_apps and stream.get("values"):
+                        assert labels.get("juju_model") == juju.model
+                        assert labels.get("juju_model_uuid")
+                        assert labels.get("juju_charm")
+                        assert labels.get("juju_unit") == f"{app}/0"
+                        assert labels.get("job") == "charm-logs"
+                        seen_apps.add(app)
+                        for _, line in stream.get("values", []):
+                            if "owasp_event" in line:
+                                parsed = json.loads(line[line.index("{") :])
+                                assert "owasp_event" in parsed
+                                owasp_apps.add(app)
+                assert seen_apps == expected_apps, (
+                    f"Missing core charm logs in Loki: {expected_apps - seen_apps}"
+                )
+                assert owasp_apps, (
+                    "Expected at least one core charm OWASP JSON event in Loki"
+                )
+
+        # Remove logging relation, trigger a subsequent hook, and verify forwarding stops.
+        juju.remove_relation(
+            f"{constants.COORDINATOR_APP}:logging", "otelcol:receive-loki-logs"
+        )
+        juju.wait(
+            lambda status: (
+                jubilant.all_active(
+                    status, constants.COORDINATOR_APP, *constants.CORE_APPS
+                )
+                and jubilant.all_agents_idle(status)
+                and "logging" not in status.apps[constants.COORDINATOR_APP].relations
+            ),
+            error=jubilant.any_error,
+            timeout=10 * 60,
+        )
+
+        after_remove_ns = time.time_ns()
+        juju.config(constants.COORDINATOR_APP, {"core_parallelism": "32"})
+        juju.wait(
+            lambda status: jubilant.all_agents_idle(
+                status, constants.COORDINATOR_APP, *constants.CORE_APPS
+            ),
+            error=jubilant.any_error,
+            timeout=10 * 60,
+        )
+        time.sleep(15)
+        core_selector = (
+            f'{{juju_model="{juju.model}", job="charm-logs", '
+            'juju_application=~"airflow-(api-server|scheduler|dag-processor|triggerer)-k8s"}'
+        )
+        assert _query_loki_streams(juju, core_selector, after_remove_ns) == []
+
+        # Re-add logging relation and verify core charm logs resume flowing to Loki.
+        readd_ns = time.time_ns()
+        juju.integrate(
+            f"{constants.COORDINATOR_APP}:logging", "otelcol:receive-loki-logs"
+        )
+        juju.wait(
+            lambda status: (
+                jubilant.all_active(
+                    status, constants.COORDINATOR_APP, *constants.CORE_APPS
+                )
+                and jubilant.all_agents_idle(status)
+                and "logging" in status.apps[constants.COORDINATOR_APP].relations
+            ),
+            error=jubilant.any_error,
+            timeout=10 * 60,
+        )
+        juju.config(constants.COORDINATOR_APP, {"core_parallelism": "32"})
+        juju.wait(
+            lambda status: jubilant.all_agents_idle(
+                status, constants.COORDINATOR_APP, *constants.CORE_APPS
+            ),
+            error=jubilant.any_error,
+            timeout=10 * 60,
+        )
+        readd_seen: set[str] = set()
+        for attempt in Retrying(
+            stop=stop_after_attempt(18), wait=wait_fixed(5), reraise=True
+        ):
+            with attempt:
+                streams = _query_loki_streams(juju, core_selector, readd_ns)
+                for stream in streams:
+                    app = stream.get("stream", {}).get("juju_application")
+                    if app in expected_apps and stream.get("values"):
+                        readd_seen.add(app)
+                assert readd_seen == expected_apps, (
+                    f"Missing core charm logs after re-integration: {expected_apps - readd_seen}"
+                )
+    finally:
+        for app in ("otelcol", "loki"):
+            juju.remove_application(app, force=True)
+        juju.wait(
+            lambda status: "otelcol" not in status.apps and "loki" not in status.apps,
+            timeout=5 * 60,
+        )
