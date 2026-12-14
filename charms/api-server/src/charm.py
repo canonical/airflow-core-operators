@@ -8,6 +8,7 @@ import hashlib
 import logging
 from urllib.parse import urlparse
 
+import jinja2
 import ops
 from charms.airflow_api_server_k8s.v0.airflow_api_server import AirflowAPIServerProvides
 from charms.airflow_coordinator_k8s.v0.airflow_coordinator import AirflowCoordinatorCoreRequires
@@ -345,6 +346,12 @@ class AirflowApiServerCharm(ops.CharmBase):
                 logger.exception("Failed to check webserver_config.py: %s", e)
                 raise ExitWithStatusError(
                     constants.FAILED_TO_CHECK_WEBSERVER_CONFIG_UPDATE_MESSAGE,
+                    ops.BlockedStatus,
+                )
+            except jinja2.TemplateError as e:
+                logger.error("Failed to render webserver_config.py: %s", e)
+                raise ExitWithStatusError(
+                    constants.FAILED_TO_RENDER_WEBSERVER_CONFIG_MESSAGE,
                     ops.BlockedStatus,
                 )
 
