@@ -20,6 +20,9 @@ WORKLOAD_GROUP = "ubuntu"
 FAILED_TO_CHECK_WEBSERVER_CONFIG_UPDATE_MESSAGE = (
     "Failed to check webserver_config.py needs update."
 )
+FAILED_TO_RENDER_WEBSERVER_CONFIG_MESSAGE = (
+    "Cannot render webserver_config.py from coordinator data"
+)
 FAILED_TO_WRITE_WEBSERVER_CONFIG_MESSAGE = (
     "Failed to write webserver_config.py to workload container"
 )
