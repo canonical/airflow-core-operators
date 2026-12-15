@@ -687,7 +687,6 @@ def test_charm_logging_propagates_and_forwards_to_loki(
             timeout=10 * 60,
         )
 
-        # Trigger a config change on the coordinator so all 4 core charms run a reconcile hook.
         # Wait until Loki's ingester ring is ready to accept pushes (HTTP 200).
         for _ in range(24):
             status_code = juju.ssh(
@@ -742,8 +741,8 @@ def test_charm_logging_propagates_and_forwards_to_loki(
                 assert seen_apps == expected_apps, (
                     f"Missing core charm logs in Loki: {expected_apps - seen_apps}"
                 )
-                assert owasp_apps, (
-                    "Expected at least one core charm OWASP JSON event in Loki"
+                assert owasp_apps == expected_apps, (
+                    f"Missing core charm OWASP JSON events in Loki: {expected_apps - owasp_apps}"
                 )
 
         # Remove logging relation, trigger a subsequent hook, and verify forwarding stops.
@@ -794,7 +793,7 @@ def test_charm_logging_propagates_and_forwards_to_loki(
             error=jubilant.any_error,
             timeout=10 * 60,
         )
-        juju.config(constants.COORDINATOR_APP, {"core_parallelism": "32"})
+        juju.config(constants.COORDINATOR_APP, {"core_parallelism": "64"})
         juju.wait(
             lambda status: jubilant.all_agents_idle(
                 status, constants.COORDINATOR_APP, *constants.CORE_APPS
