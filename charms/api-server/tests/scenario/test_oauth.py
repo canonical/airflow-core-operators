@@ -92,7 +92,42 @@ class TestWebserverConfigHandling:
         assert (
             config_path.read_text() == 'CLIENT_ID = "test-client"\nAUTH_USER_REGISTRATION = False'
         )
+        assert config_path.stat().st_mode & 0o777 == 0o600
         restart_mock.assert_called_once_with(unittest.mock.ANY, constants.SERVICE_NAME)
+
+    def test_missing_webserver_config_value_blocks_without_overwriting(
+        self, context, state, container, api_server_relation, tmp_path
+    ):
+        """A template referencing missing sensitive data blocks and keeps the existing file."""
+        config_path = tmp_path / "webserver_config.py"
+        config_path.write_text("existing")
+        secret = ops.testing.Secret({"sensitive-data": '{"other": "value"}'})
+        relation = dataclasses.replace(
+            api_server_relation,
+            remote_app_data={
+                "config-template": "[core]\n",
+                "secret-sensitive-data": secret.id,
+                "webserver-config-template": "CLIENT_SECRET = {{ client_secret | tojson }}",
+            },
+        )
+        workload = dataclasses.replace(
+            container,
+            mounts={
+                "airflow-home": ops.testing.Mount(location=constants.AIRFLOW_HOME, source=tmp_path)
+            },
+        )
+        state_in = dataclasses.replace(
+            state, relations=[relation], secrets=[secret], containers=[workload]
+        )
+
+        with unittest.mock.patch("ops.model.Container.restart", autospec=True) as restart_mock:
+            state_out = context.run(context.on.relation_changed(relation, remote_unit=0), state_in)
+
+        assert state_out.unit_status == ops.BlockedStatus(
+            constants.FAILED_TO_RENDER_WEBSERVER_CONFIG_MESSAGE
+        )
+        assert config_path.read_text() == "existing"
+        restart_mock.assert_not_called()
 
     def test_webserver_config_written_when_active_and_needs_update(
         self, context, state, container, api_server_relation
