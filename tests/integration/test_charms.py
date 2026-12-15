@@ -654,7 +654,7 @@ def test_charm_logging_propagates_and_forwards_to_loki(
     """Verify coordinator propagates loki_endpoints to all 4 core charms and stops on removal."""
     import time
 
-    juju.deploy("loki-k8s", app="loki", channel="2/stable", trust=True)
+    juju.deploy("loki-k8s", app="loki", channel="3.7/stable", trust=True)
     juju.deploy(
         "opentelemetry-collector-k8s", app="otelcol", channel="0.130/stable", trust=True
     )
