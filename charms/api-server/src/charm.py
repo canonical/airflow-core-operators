@@ -8,6 +8,9 @@ import hashlib
 import logging
 from urllib.parse import urlparse
 
+import charms.loki_k8s.v0.charm_logging as charm_logging
+import cosl
+import cosl.loki_logger
 import jinja2
 import ops
 from charms.airflow_api_server_k8s.v0.airflow_api_server import AirflowAPIServerProvides
@@ -24,6 +27,62 @@ from security_logging import PebbleServiceSecurityLogger
 
 logger = logging.getLogger(__name__)
 
+# otelcol's attributes/send-loki-logs only promotes juju_* and job to Loki stream labels;
+# upstream charm_logging emits unprefixed keys, which otelcol strips without this filter.
+_JUJU_TOPOLOGY_LABEL_MAP = {
+    "model": "juju_model",
+    "model_uuid": "juju_model_uuid",
+    "application": "juju_application",
+    "unit": "juju_unit",
+    "charm_name": "juju_charm",
+}
+_AIRFLOW_LOKI_HANDLER_ATTR = "_airflow_charm_logging_handler"
+
+
+class _JujuTopologyLogFilter(logging.Filter):
+    """Attach Juju topology labels and ``job='charm-logs'`` to log records."""
+
+    def __init__(self, labels: dict[str, str]) -> None:
+        super().__init__()
+        self._labels = labels
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Merge Juju topology labels and ``job='charm-logs'`` into ``record.labels``."""
+        existing = getattr(record, "labels", {})
+        merged = dict(existing) if isinstance(existing, dict) else {}
+        merged.update(self._labels)
+        merged["job"] = "charm-logs"
+        record.labels = merged
+        return True
+
+
+def _with_juju_topology_log_filter(charm_cls: type[ops.CharmBase]) -> type[ops.CharmBase]:
+    """Manage Airflow-owned ``LokiHandler`` lifecycle and attach ``_JujuTopologyLogFilter``."""
+    original_init = charm_cls.__init__
+
+    def wrapped_init(self: ops.CharmBase, framework: ops.Framework, *args, **kwargs) -> None:
+        root_logger = logging.getLogger()
+        for existing in list(root_logger.handlers):
+            if getattr(existing, _AIRFLOW_LOKI_HANDLER_ATTR, False):
+                root_logger.removeHandler(existing)
+                existing.close()
+
+        before_ids = {id(h) for h in root_logger.handlers}
+        original_init(self, framework, *args, **kwargs)
+        if not getattr(self, "_loki_push_api_endpoints", None):
+            return
+        topology_labels = dict(
+            cosl.JujuTopology.from_charm(self).as_dict(remapped_keys=_JUJU_TOPOLOGY_LABEL_MAP)
+        )
+        log_filter = _JujuTopologyLogFilter(topology_labels)
+        for handler in root_logger.handlers:
+            if id(handler) not in before_ids and isinstance(handler, cosl.loki_logger.LokiHandler):
+                setattr(handler, _AIRFLOW_LOKI_HANDLER_ATTR, True)
+                handler.addFilter(log_filter)
+
+    charm_cls.__init__ = wrapped_init
+    return charm_cls
+
 
 class ExitWithStatusError(Exception):
     """Exception raised to exit with a specific status."""
@@ -39,6 +98,8 @@ class ExitWithStatusError(Exception):
         return self.status_type(self.msg)
 
 
+@_with_juju_topology_log_filter
+@charm_logging.log_charm(logging_endpoints="_loki_push_api_endpoints")
 class AirflowApiServerCharm(ops.CharmBase):
     """Charm the Airflow API Server."""
 
@@ -63,7 +124,6 @@ class AirflowApiServerCharm(ops.CharmBase):
         self._certificate_transfer = CertificateTransferRequires(
             self, constants.CERTIFICATE_TRANSFER_RELATION_ENDPOINT
         )
-
         self._ingress = IngressPerAppRequirer(
             self,
             host=self._airflow_api_server_host,
@@ -82,6 +142,11 @@ class AirflowApiServerCharm(ops.CharmBase):
             self._certificate_transfer.on.certificate_set_updated, self._reconcile
         )
         self.framework.observe(self._certificate_transfer.on.certificates_removed, self._reconcile)
+
+    @property
+    def _loki_push_api_endpoints(self) -> list[str]:
+        """Return the Loki push API endpoint URLs from the coordinator relation."""
+        return self._config_requires.loki_endpoints
 
     @property
     def _airflow_api_server_host(self) -> str:

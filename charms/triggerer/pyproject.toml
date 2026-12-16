@@ -12,6 +12,7 @@ dependencies = [
     "pydantic>=1.0",
     "Jinja2>=3.1.6",
     "owasp-logger>=0.1.6,<0.2.0",
+    "cosl>=1.0.0,<2.0.0",
 ]
 
 [dependency-groups]

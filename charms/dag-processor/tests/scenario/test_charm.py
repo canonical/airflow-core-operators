@@ -690,3 +690,106 @@ def test_replan_failure_with_service_in_error_logs_crash(
 
     assert state_out.unit_status == ops.BlockedStatus("Failed to replan Pebble services")
     _assert_single_security_event(caplog, "sys_crash:PebbleServiceError", status="error")
+
+
+def test_charm_logging_attaches_loki_handler_and_forwards_owasp_events(context, state, container):
+    """Coordinator-propagated loki-endpoints attaches LokiHandler and forwards OWASP events."""
+    import logging
+
+    import cosl.loki_logger
+
+    charm_name = "airflow-dag-processor-k8s"
+    endpoint_url = "http://otel-collector-0.otel-collector-endpoints:3500/loki/api/v1/push"
+    secret = ops.testing.Secret({"sensitive-data": json.dumps({"secret": "s3cret"})})
+    relation = ops.testing.Relation(
+        "airflow-coordinator",
+        remote_app_data={
+            "config-template": "[core]\nfernet_key = {{ secret }}\n",
+            "secret-sensitive-data": secret.id,
+            "loki-endpoints": json.dumps([endpoint_url]),
+        },
+    )
+    state_in = dataclasses.replace(state, relations=[relation], secrets=[secret])
+
+    root_logger = logging.getLogger()
+    before_handlers = list(root_logger.handlers)
+    try:
+        with unittest.mock.patch.object(cosl.loki_logger.LokiHandler, "emit") as mock_emit:
+            state_out = context.run(context.on.pebble_ready(container), state_in)
+            loki_handlers = [
+                h
+                for h in root_logger.handlers
+                if getattr(h, "_airflow_charm_logging_handler", False)
+            ]
+            assert len(loki_handlers) == 1
+            labels = loki_handlers[0].emitter.labels
+            assert labels["model"] == state.model.name
+            assert labels["model_uuid"] == state.model.uuid
+            assert labels["application"] == charm_name
+            assert labels["charm_name"] == charm_name
+            assert labels["unit"] == f"{charm_name}/0"
+
+            startup_records = [
+                call.args[0]
+                for call in mock_emit.call_args_list
+                if "sys_startup" in str(call.args[0].getMessage())
+            ]
+            assert len(startup_records) == 1
+            startup_labels = loki_handlers[0].emitter.build_labels(startup_records[0])
+            assert startup_labels["juju_model"] == state.model.name
+            assert startup_labels["juju_model_uuid"] == state.model.uuid
+            assert startup_labels["juju_application"] == charm_name
+            assert startup_labels["juju_charm"] == charm_name
+            assert startup_labels["juju_unit"] == f"{charm_name}/0"
+            assert startup_labels["job"] == "charm-logs"
+
+            # Filter preserves custom record.labels while preventing juju_*/job spoofing.
+            with context(context.on.update_status(), state_out):
+                mock_emit.reset_mock()
+                logging.getLogger("test.preserve").info(
+                    "preserve-labels-check",
+                    extra={
+                        "labels": {
+                            "custom_label": "kept",
+                            "juju_application": "spoofed",
+                            "job": "spoofed",
+                        }
+                    },
+                )
+                preserved = [
+                    call.args[0]
+                    for call in mock_emit.call_args_list
+                    if call.args[0].getMessage() == "preserve-labels-check"
+                ]
+                assert len(preserved) == 1
+                airflow_handlers = [
+                    h
+                    for h in root_logger.handlers
+                    if getattr(h, "_airflow_charm_logging_handler", False)
+                ]
+                assert len(airflow_handlers) == 1
+                built_labels = airflow_handlers[0].emitter.build_labels(preserved[0])
+                assert built_labels["juju_application"] == charm_name
+                assert built_labels["job"] == "charm-logs"
+                assert built_labels["custom_label"] == "kept"
+
+        assert state_out.unit_status == ops.ActiveStatus()
+
+        # Relation broken clears loki_endpoints and self-cleans Airflow-owned LokiHandler.
+        unrelated_loki = cosl.loki_logger.LokiHandler(url="http://unrelated:3100/loki/api/v1/push")
+        root_logger.addHandler(unrelated_loki)
+        try:
+            rel_after = state_out.get_relation(relation.id)
+            with context(context.on.relation_broken(rel_after), state_out) as mgr:
+                assert mgr.charm._loki_push_api_endpoints == []
+            assert [
+                h
+                for h in root_logger.handlers
+                if getattr(h, "_airflow_charm_logging_handler", False)
+            ] == []
+            assert unrelated_loki in root_logger.handlers
+        finally:
+            root_logger.removeHandler(unrelated_loki)
+            unrelated_loki.close()
+    finally:
+        root_logger.handlers[:] = before_handlers
