@@ -648,6 +648,25 @@ def _query_loki_streams(
     return payload.get("data", {}).get("result", [])
 
 
+def _wait_for_loki_ready(juju: jubilant.Juju, loki_unit: str = "loki/0") -> None:
+    """Wait until Loki's ingester ring is ready to accept pushes (HTTP 200)."""
+    import time
+
+    for _ in range(24):
+        try:
+            status_code = juju.ssh(
+                loki_unit,
+                "curl -s -o /dev/null -w '%{http_code}' http://localhost:3100/ready",
+                ssh_key=constants.JUJU_TEST_SSH_KEY,
+            ).strip()
+        except jubilant.CLIError:
+            status_code = ""
+        if status_code == "200":
+            return
+        time.sleep(5)
+    raise AssertionError("Loki did not become ready to ingest logs")
+
+
 def test_charm_logging_propagates_and_forwards_to_loki(
     juju: jubilant.Juju, deployed_stack
 ):
@@ -665,6 +684,8 @@ def test_charm_logging_propagates_and_forwards_to_loki(
                 jubilant.all_active(status, "otelcol", "loki")
                 and jubilant.all_agents_idle(status, "otelcol", "loki")
             ),
+            delay=5,
+            successes=2,
             timeout=10 * 60,
         )
         juju.integrate("otelcol:send-loki-logs", "loki:logging")
@@ -680,25 +701,23 @@ def test_charm_logging_propagates_and_forwards_to_loki(
                     "otelcol",
                     "loki",
                 )
-                and jubilant.all_agents_idle(status)
+                and jubilant.all_agents_idle(
+                    status,
+                    constants.COORDINATOR_APP,
+                    *constants.CORE_APPS,
+                    "otelcol",
+                )
                 and "logging" in status.apps[constants.COORDINATOR_APP].relations
+                and "send-loki-logs" in status.apps["otelcol"].relations
             ),
             error=jubilant.any_error,
+            delay=5,
+            successes=2,
             timeout=10 * 60,
         )
 
         # Wait until Loki's ingester ring is ready to accept pushes (HTTP 200).
-        for _ in range(24):
-            status_code = juju.ssh(
-                "loki/0",
-                "curl -s -o /dev/null -w '%{http_code}' http://localhost:3100/ready",
-                ssh_key=constants.JUJU_TEST_SSH_KEY,
-            ).strip()
-            if status_code == "200":
-                break
-            time.sleep(5)
-        else:
-            raise AssertionError("Loki did not become ready to ingest logs")
+        _wait_for_loki_ready(juju)
 
         # Trigger a config change on the coordinator so all 4 core charms run a reconcile hook
         # and restart their services (emitting OWASP sys_restart events).
@@ -709,6 +728,8 @@ def test_charm_logging_propagates_and_forwards_to_loki(
                 status, constants.COORDINATOR_APP, *constants.CORE_APPS
             ),
             error=jubilant.any_error,
+            delay=2,
+            successes=2,
             timeout=10 * 60,
         )
 
@@ -754,10 +775,17 @@ def test_charm_logging_propagates_and_forwards_to_loki(
                 jubilant.all_active(
                     status, constants.COORDINATOR_APP, *constants.CORE_APPS
                 )
-                and jubilant.all_agents_idle(status)
+                and jubilant.all_agents_idle(
+                    status,
+                    constants.COORDINATOR_APP,
+                    *constants.CORE_APPS,
+                    "otelcol",
+                )
                 and "logging" not in status.apps[constants.COORDINATOR_APP].relations
             ),
             error=jubilant.any_error,
+            delay=5,
+            successes=2,
             timeout=10 * 60,
         )
 
@@ -768,6 +796,8 @@ def test_charm_logging_propagates_and_forwards_to_loki(
                 status, constants.COORDINATOR_APP, *constants.CORE_APPS
             ),
             error=jubilant.any_error,
+            delay=2,
+            successes=2,
             timeout=10 * 60,
         )
         time.sleep(15)
@@ -787,10 +817,17 @@ def test_charm_logging_propagates_and_forwards_to_loki(
                 jubilant.all_active(
                     status, constants.COORDINATOR_APP, *constants.CORE_APPS
                 )
-                and jubilant.all_agents_idle(status)
+                and jubilant.all_agents_idle(
+                    status,
+                    constants.COORDINATOR_APP,
+                    *constants.CORE_APPS,
+                    "otelcol",
+                )
                 and "logging" in status.apps[constants.COORDINATOR_APP].relations
             ),
             error=jubilant.any_error,
+            delay=5,
+            successes=2,
             timeout=10 * 60,
         )
         juju.config(constants.COORDINATOR_APP, {"core_parallelism": "64"})
@@ -799,6 +836,8 @@ def test_charm_logging_propagates_and_forwards_to_loki(
                 status, constants.COORDINATOR_APP, *constants.CORE_APPS
             ),
             error=jubilant.any_error,
+            delay=2,
+            successes=2,
             timeout=10 * 60,
         )
         readd_seen: set[str] = set()
